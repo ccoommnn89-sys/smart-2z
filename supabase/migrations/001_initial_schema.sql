@@ -4,6 +4,10 @@
 
 create extension if not exists pgcrypto;
 
+create schema if not exists private;
+revoke all on schema private from PUBLIC, anon;
+grant usage on schema private to authenticated;
+
 create table if not exists public.shops (
   id uuid primary key default gen_random_uuid(),
   name text not null check (length(trim(name)) between 2 and 120),
@@ -22,41 +26,41 @@ create table if not exists public.shop_members (
 );
 
 -- Security-definer helpers avoid recursive RLS checks on shop_members.
-create or replace function public.is_shop_member(target_shop uuid)
+create or replace function private.is_shop_member(target_shop uuid)
 returns boolean
 language sql
 stable
 security definer
 set search_path = ''
-as $$
-  select exists (
+as $fn$
+  select (select auth.uid()) is not null and exists (
     select 1 from public.shop_members m
     where m.shop_id = target_shop and m.user_id = (select auth.uid())
   );
-$$;
+$fn$;
 
-create or replace function public.has_shop_role(target_shop uuid, allowed_roles text[])
+create or replace function private.has_shop_role(target_shop uuid, allowed_roles text[])
 returns boolean
 language sql
 stable
 security definer
 set search_path = ''
-as $$
-  select exists (
+as $fn$
+  select (select auth.uid()) is not null and exists (
     select 1 from public.shop_members m
     where m.shop_id = target_shop
       and m.user_id = (select auth.uid())
       and m.role = any(allowed_roles)
   );
-$$;
+$fn$;
 
 -- Create a shop and make the authenticated caller its owner in one operation.
-create or replace function public.create_shop(shop_name text, shop_type text default 'general')
+create or replace function private.create_shop(shop_name text, shop_type text default 'general')
 returns uuid
 language plpgsql
 security definer
 set search_path = ''
-as $$
+as $fn$
 declare
   new_shop_id uuid;
 begin
@@ -76,7 +80,20 @@ begin
 
   return new_shop_id;
 end;
-$$;
+$fn$;
+
+-- Public RPC entry point; privileged implementation remains private.
+create or replace function public.create_shop(shop_name text, shop_type text default 'general')
+returns uuid
+language plpgsql
+security invoker
+set search_path = ''
+as $rpc$
+begin
+  if (select auth.uid()) is null then raise exception 'Authentication required'; end if;
+  return private.create_shop(shop_name, shop_type);
+end;
+$rpc$;
 
 create table if not exists public.products (
   id uuid primary key default gen_random_uuid(),
@@ -180,7 +197,6 @@ create table if not exists public.inventory_movements (
 );
 
 -- Composite unique keys used by tenant-safe foreign keys.
-create unique index if not exists shops_id_uidx on public.shops(id);
 
 create index if not exists shop_members_user_idx on public.shop_members(user_id);
 create index if not exists products_shop_name_idx on public.products(shop_id, name);
@@ -202,77 +218,77 @@ alter table public.payments enable row level security;
 alter table public.inventory_movements enable row level security;
 
 create policy "members can view their shops" on public.shops
-for select to authenticated using (public.is_shop_member(id));
+for select to authenticated using (private.is_shop_member(id));
 
 create policy "owners and managers can update shop profile" on public.shops
-for update to authenticated using (public.has_shop_role(id, array['owner','manager']))
-with check (public.has_shop_role(id, array['owner','manager']));
+for update to authenticated using (private.has_shop_role(id, array['owner','manager']))
+with check (private.has_shop_role(id, array['owner','manager']));
 
 create policy "members can view shop memberships" on public.shop_members
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 
 create policy "owners can manage memberships" on public.shop_members
-for all to authenticated using (public.has_shop_role(shop_id, array['owner']))
-with check (public.has_shop_role(shop_id, array['owner']));
+for all to authenticated using (private.has_shop_role(shop_id, array['owner']))
+with check (private.has_shop_role(shop_id, array['owner']));
 
 create policy "shop members can read products" on public.products
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 create policy "shop managers can add products" on public.products
-for insert to authenticated with check (public.has_shop_role(shop_id, array['owner','manager']));
+for insert to authenticated with check (private.has_shop_role(shop_id, array['owner','manager']));
 create policy "shop managers can update products" on public.products
-for update to authenticated using (public.has_shop_role(shop_id, array['owner','manager']))
-with check (public.has_shop_role(shop_id, array['owner','manager']));
+for update to authenticated using (private.has_shop_role(shop_id, array['owner','manager']))
+with check (private.has_shop_role(shop_id, array['owner','manager']));
 create policy "owners can delete products" on public.products
-for delete to authenticated using (public.has_shop_role(shop_id, array['owner']));
+for delete to authenticated using (private.has_shop_role(shop_id, array['owner']));
 
 create policy "shop members can read customers" on public.customers
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 create policy "shop staff can add customers" on public.customers
-for insert to authenticated with check (public.is_shop_member(shop_id));
+for insert to authenticated with check (private.is_shop_member(shop_id));
 create policy "shop staff can update customers" on public.customers
-for update to authenticated using (public.is_shop_member(shop_id)) with check (public.is_shop_member(shop_id));
+for update to authenticated using (private.is_shop_member(shop_id)) with check (private.is_shop_member(shop_id));
 create policy "owners can delete customers" on public.customers
-for delete to authenticated using (public.has_shop_role(shop_id, array['owner']));
+for delete to authenticated using (private.has_shop_role(shop_id, array['owner']));
 
 create policy "shop members can read sales" on public.sales
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 create policy "shop staff can create sales" on public.sales
-for insert to authenticated with check (public.has_shop_role(shop_id, array['owner','manager','cashier']));
+for insert to authenticated with check (private.has_shop_role(shop_id, array['owner','manager','cashier']));
 create policy "owners and managers can update sales" on public.sales
-for update to authenticated using (public.has_shop_role(shop_id, array['owner','manager']))
-with check (public.has_shop_role(shop_id, array['owner','manager']));
+for update to authenticated using (private.has_shop_role(shop_id, array['owner','manager']))
+with check (private.has_shop_role(shop_id, array['owner','manager']));
 
 create policy "shop members can read sale items" on public.sale_items
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 create policy "shop staff can create sale items" on public.sale_items
-for insert to authenticated with check (public.has_shop_role(shop_id, array['owner','manager','cashier']));
+for insert to authenticated with check (private.has_shop_role(shop_id, array['owner','manager','cashier']));
 create policy "owners and managers can update sale items" on public.sale_items
-for update to authenticated using (public.has_shop_role(shop_id, array['owner','manager']))
-with check (public.has_shop_role(shop_id, array['owner','manager']));
+for update to authenticated using (private.has_shop_role(shop_id, array['owner','manager']))
+with check (private.has_shop_role(shop_id, array['owner','manager']));
 
 create policy "shop members can read expenses" on public.expenses
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 create policy "owners and managers can add expenses" on public.expenses
-for insert to authenticated with check (public.has_shop_role(shop_id, array['owner','manager']));
+for insert to authenticated with check (private.has_shop_role(shop_id, array['owner','manager']));
 create policy "owners and managers can update expenses" on public.expenses
-for update to authenticated using (public.has_shop_role(shop_id, array['owner','manager']))
-with check (public.has_shop_role(shop_id, array['owner','manager']));
+for update to authenticated using (private.has_shop_role(shop_id, array['owner','manager']))
+with check (private.has_shop_role(shop_id, array['owner','manager']));
 create policy "owners can delete expenses" on public.expenses
-for delete to authenticated using (public.has_shop_role(shop_id, array['owner']));
+for delete to authenticated using (private.has_shop_role(shop_id, array['owner']));
 
 create policy "shop members can read payments" on public.payments
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 create policy "shop staff can record payments" on public.payments
-for insert to authenticated with check (public.has_shop_role(shop_id, array['owner','manager','cashier']));
+for insert to authenticated with check (private.has_shop_role(shop_id, array['owner','manager','cashier']));
 
 create policy "shop members can read inventory movements" on public.inventory_movements
-for select to authenticated using (public.is_shop_member(shop_id));
+for select to authenticated using (private.is_shop_member(shop_id));
 create policy "shop managers can record inventory movements" on public.inventory_movements
-for insert to authenticated with check (public.has_shop_role(shop_id, array['owner','manager']));
+for insert to authenticated with check (private.has_shop_role(shop_id, array['owner','manager']));
 
 grant usage on schema public to authenticated;
 grant select, update on public.shops to authenticated;
-grant select on public.shop_members to authenticated;
+grant select, insert, update, delete on public.shop_members to authenticated;
 grant insert, select, update, delete on public.products to authenticated;
 grant insert, select, update, delete on public.customers to authenticated;
 grant insert, select, update on public.sales to authenticated;
@@ -280,6 +296,11 @@ grant insert, select, update on public.sale_items to authenticated;
 grant insert, select, update, delete on public.expenses to authenticated;
 grant insert, select on public.payments to authenticated;
 grant insert, select on public.inventory_movements to authenticated;
-grant execute on function public.is_shop_member(uuid) to authenticated;
-grant execute on function public.has_shop_role(uuid, text[]) to authenticated;
+revoke all on function private.is_shop_member(uuid) from PUBLIC, anon;
+revoke all on function private.has_shop_role(uuid, text[]) from PUBLIC, anon;
+revoke all on function private.create_shop(text, text) from PUBLIC, anon;
+revoke all on function public.create_shop(text, text) from PUBLIC, anon;
+grant execute on function private.is_shop_member(uuid) to authenticated;
+grant execute on function private.has_shop_role(uuid, text[]) to authenticated;
+grant execute on function private.create_shop(text, text) to authenticated;
 grant execute on function public.create_shop(text, text) to authenticated;
