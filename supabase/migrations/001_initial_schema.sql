@@ -92,7 +92,8 @@ create table if not exists public.products (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (shop_id, sku),
-  unique (shop_id, barcode)
+  unique (shop_id, barcode),
+  unique (id, shop_id)
 );
 
 create table if not exists public.customers (
@@ -102,7 +103,8 @@ create table if not exists public.customers (
   phone text,
   notes text,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  unique (id, shop_id)
 );
 
 create table if not exists public.sales (
@@ -119,13 +121,12 @@ create table if not exists public.sales (
   sold_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   unique (shop_id, invoice_number),
+  unique (id, shop_id),
   constraint sales_customer_same_shop foreign key (customer_id, shop_id)
     references public.customers(id, shop_id) deferrable initially immediate
 );
 
 -- Composite key needed to guarantee a sale cannot reference another shop's customer.
-create unique index if not exists customers_id_shop_id_uidx on public.customers(id, shop_id);
-
 create table if not exists public.sale_items (
   id uuid primary key default gen_random_uuid(),
   shop_id uuid not null references public.shops(id) on delete cascade,
@@ -139,7 +140,7 @@ create table if not exists public.sale_items (
   constraint sale_items_sale_same_shop foreign key (sale_id, shop_id)
     references public.sales(id, shop_id) on delete cascade,
   constraint sale_items_product_same_shop foreign key (product_id, shop_id)
-    references public.products(id, shop_id) on delete set null
+    references public.products(id, shop_id) on delete set null (product_id)
 );
 
 create table if not exists public.expenses (
@@ -180,8 +181,6 @@ create table if not exists public.inventory_movements (
 
 -- Composite unique keys used by tenant-safe foreign keys.
 create unique index if not exists shops_id_uidx on public.shops(id);
-create unique index if not exists products_id_shop_id_uidx on public.products(id, shop_id);
-create unique index if not exists sales_id_shop_id_uidx on public.sales(id, shop_id);
 
 create index if not exists shop_members_user_idx on public.shop_members(user_id);
 create index if not exists products_shop_name_idx on public.products(shop_id, name);
