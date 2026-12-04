@@ -27,5 +27,20 @@ function delProduct(i){let p=read('products');p.splice(i,1);save('products',p);r
 function addSale(){let amount=Number(document.getElementById('samount').value),name=document.getElementById('sname').value.trim();if(!Number.isFinite(amount)||amount<=0){alert('أدخل مبلغ بيع صحيح');return}let s=read('sales');s.push({name,amount,date:date()});save('sales',s);document.getElementById('samount').value='';document.getElementById('sname').value='';render()}
 function addExpense(){let amount=Number(document.getElementById('eamount').value),name=document.getElementById('ename').value.trim();if(!name||!Number.isFinite(amount)||amount<=0){alert('أدخل سبب المصروف ومبلغاً صحيحاً');return}let e=read('expenses');e.push({name,amount,date:date()});save('expenses',e);document.getElementById('eamount').value='';document.getElementById('ename').value='';render()}
 const titles={home:'مرحباً بك 👋',products:'المنتجات والمخزون',sales:'المبيعات والفواتير',customers:'الزبائن والديون',expenses:'المصاريف',reports:'التقارير'};document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{let id=b.dataset.page;document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id===id));document.querySelectorAll('[data-page]').forEach(x=>x.classList.toggle('active',x.dataset.page===id));document.getElementById('pageTitle').textContent=titles[id]}));render();
+
+// إزالة شارة Powered by Netlify إذا أُضيفت إلى واجهة الصفحة
+(function(){
+  const cleanNetlifyBadge = () => {
+    document.querySelectorAll('body *').forEach(el => {
+      const label = (el.textContent || '').trim().toLowerCase();
+      if (label.includes('powered by netlify') &&
+          !Array.from(el.children).some(child => (child.textContent || '').trim().toLowerCase().includes('powered by netlify'))) {
+        el.remove();
+      }
+    });
+  };
+  cleanNetlifyBadge();
+  new MutationObserver(cleanNetlifyBadge).observe(document.body, {childList:true,subtree:true});
+})();
 </script></body></html>
 <!-- SMART BIZ IQ: managed deployment test -->
